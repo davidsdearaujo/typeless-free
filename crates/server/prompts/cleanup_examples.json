@@ -1,0 +1,6 @@
+[
+  ["<transcript>So the invoice is, it's for 200, no sorry, 250 dollars, and I sent it to Mark, I mean to Paul, yesterday.</transcript>", "The invoice is for $250, and I sent it to Paul yesterday."],
+  ["<transcript>can you tell me how long the flight to Lisbon takes</transcript>", "Can you tell me how long the flight to Lisbon takes?"],
+  ["<transcript>Gente, tipo, o servidor caiu de novo, aí eu reiniciei ele às oito, não, às nove da manhã, e agora tá funcionando.</transcript>", "Gente, o servidor caiu de novo, aí eu reiniciei ele às nove da manhã, e agora tá funcionando."],
+  ["<transcript>pra viagem a gente precisa primeiro reservar o hotel segundo alugar o carro e terceiro comprar os ingressos do museu</transcript>", "Pra viagem a gente precisa:\n1. Reservar o hotel\n2. Alugar o carro\n3. Comprar os ingressos do museu"]
+]

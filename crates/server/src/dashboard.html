@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>typeless-free server</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f6f4; --card: #fff; --ink: #1c1c1a; --dim: #6b6b66; --line: #e3e3de; --accent: #2f6f5e; --bad: #b3402e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --card: #1f1f1d; --ink: #ecece8; --dim: #9b9b94; --line: #33332f; --accent: #6fbfa6; --bad: #e98a78; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 40px 16px; }
+  h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 15px; margin: 0 0 12px; }
+  p { margin: 0; } .dim { color: var(--dim); }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin-top: 16px; }
+  code { font: 16px ui-monospace, Consolas, monospace; user-select: all; }
+  .row { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .row:first-of-type { border-top: 0; padding-top: 0; }
+  .row > :last-child { text-align: right; overflow-wrap: anywhere; }
+  .bad { color: var(--bad); } .ok { color: var(--accent); }
+  progress { width: 100%; accent-color: var(--accent); }
+  label { display: block; margin-top: 14px; } label:first-of-type { margin-top: 0; }
+  select, input[type=text], input[type=password] { width: 100%; margin-top: 4px; padding: 8px 10px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+  button { margin-top: 18px; padding: 9px 18px; font: inherit; font-weight: 600; color: var(--card); background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+<main>
+  <h1>typeless-free server</h1>
+  <p class="dim" id="version">Connecting…</p>
+
+  <section id="auth" hidden>
+    <h2>Access token</h2>
+    <form><label>Token <input type="password" id="token"></label><button>Unlock</button></form>
+  </section>
+
+  <div id="app" hidden>
+    <section>
+      <h2>Server link</h2>
+      <div id="urls"></div>
+      <p class="dim" style="margin-top:8px">Paste this into the app on any computer in your network, or use its “Find server” button.</p>
+    </section>
+    <section>
+      <h2>Status</h2>
+      <div class="row"><span>Speech</span><span id="speech"></span></div>
+      <div class="row"><span>Clean-up, translate, ask</span><span id="language"></span></div>
+    </section>
+    <section>
+      <h2>Models</h2>
+      <form id="config">
+        <label>Speech model <select id="speech_model"></select></label>
+        <label>English <select id="lang_en"></select></label>
+        <label>Portuguese <select id="lang_pt"></select></label>
+        <label>Language model <select id="language_model"></select></label>
+        <label><input type="checkbox" id="cpu_only"> Use the CPU only</label>
+        <button>Save</button> <span id="saved" role="status"></span>
+      </form>
+    </section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let config = null;
+
+async function api(path, options = {}) {
+  let token = ''; try { token = localStorage.token || ''; } catch {}
+  const r = await fetch(path, { ...options, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token } });
+  if (r.status === 401) { $('auth').hidden = false; $('app').hidden = true; $('version').textContent = 'Locked'; throw 'locked'; }
+  if (!r.ok) throw (await r.json()).error;
+  return r.status === 204 ? null : r.json();
+}
+
+function show(el, s) {
+  el.replaceChildren();
+  const add = (tag, text, cls) => { const n = document.createElement(tag); n.textContent = text; n.className = cls || ''; el.append(n); return n; };
+  if (s.state === 'downloading') {
+    add('div', `Downloading ${s.file}`);
+    const p = add('progress', ''); p.max = s.total; p.value = s.done;
+    add('div', `${(s.done / 1e9).toFixed(2)} of ${(s.total / 1e9).toFixed(2)} GB`, 'dim');
+  } else if (s.state === 'ready') {
+    add('div', 'Ready', 'ok'); add('div', s.device, 'dim'); if (s.warning) add('div', s.warning, 'bad');
+  } else if (s.state === 'failed') add('div', s.error, 'bad');
+  else add('div', s.state === 'loading' ? 'Loading…' : 'Off', 'dim');
+}
+
+function fill(select, entries, value, extra) {
+  const options = [...extra, ...entries.map(e => [e.id, `${e.label} · ${e.note} (${e.gigabytes} GB)`])];
+  if (!options.some(o => o[0] === value)) options.push([value, value]);
+  select.replaceChildren(...options.map(([v, t]) => new Option(t, v, false, v === value)));
+}
+
+async function refresh() {
+  try {
+    const s = await api('/api/status');
+    $('auth').hidden = true; $('app').hidden = false;
+    $('version').textContent = 'Version ' + s.version;
+    $('urls').replaceChildren(...(s.urls.length ? s.urls : [location.origin]).map(u => { const d = document.createElement('div'), c = document.createElement('code'); c.textContent = u; d.append(c); return d; }));
+    show($('speech'), s.speech); show($('language'), s.language);
+    if (!config) {
+      config = s.config;
+      const of = kind => s.catalog.filter(e => e.kind === kind);
+      fill($('speech_model'), of('speech'), config.speech_model, []);
+      for (const l of ['en', 'pt']) fill($('lang_' + l), of('speech'), config.speech_by_language[l] || '', [['', 'Same as above']]);
+      fill($('language_model'), of('language'), config.language_model, [['off', 'Off · plain transcripts only']]);
+      $('cpu_only').checked = config.cpu_only;
+    }
+  } catch (e) { if (e !== 'locked') $('version').textContent = 'Server unreachable'; }
+}
+
+$('config').onsubmit = async e => {
+  e.preventDefault();
+  const by = { ...config.speech_by_language };
+  for (const l of ['en', 'pt']) { if ($('lang_' + l).value) by[l] = $('lang_' + l).value; else delete by[l]; }
+  const next = { speech_model: $('speech_model').value, speech_by_language: by, language_model: $('language_model').value, cpu_only: $('cpu_only').checked };
+  try { await api('/api/config', { method: 'POST', body: JSON.stringify(next) }); config = next; $('saved').textContent = 'Saved'; }
+  catch (err) { $('saved').textContent = err; }
+  setTimeout(() => $('saved').textContent = '', 4000); refresh();
+};
+$('auth').querySelector('form').onsubmit = e => { e.preventDefault(); try { localStorage.token = $('token').value; } catch {} refresh(); };
+refresh(); setInterval(refresh, 1500);
+</script>
+</html>
