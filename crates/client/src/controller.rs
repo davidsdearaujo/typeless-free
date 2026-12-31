@@ -74,7 +74,7 @@ impl Controller {
             self.shared.open_settings.store(true, Ordering::Relaxed);
             return notice(&self.shared, "Set the server link first");
         }
-        match Recording::start(&settings.microphone, self.shared.level.clone()) {
+        match Recording::start(&settings.microphone, self.shared.meter.clone()) {
             Ok(recording) => {
                 let since = Instant::now();
                 let (app, online) = (platform::foreground_app(), dictate::probe(&settings));
@@ -102,8 +102,14 @@ impl Controller {
 
     fn stop(&mut self) {
         let Some(active) = self.active.take() else { return };
+        let microphone = active.recording.microphone.clone();
         let Some(pcm) = active.recording.finish() else {
-            return notice(&self.shared, "Nothing was heard. Check the microphone in the settings.");
+            let text = if self.shared.meter.hearing.load(Ordering::Relaxed) {
+                format!("Nothing was heard. Speak closer to {microphone}, or raise its input volume.")
+            } else {
+                format!("No sound from {microphone}. It may be muted in this computer's sound settings.")
+            };
+            return notice(&self.shared, text);
         };
         if pcm.len() < MIN_SAMPLES {
             return self.shared.set_phase(Phase::Idle);

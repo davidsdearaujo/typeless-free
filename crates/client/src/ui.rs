@@ -22,6 +22,8 @@ const PILL: Color32 = Color32::from_rgb(24, 26, 25);
 const PILL_TEXT: Color32 = Color32::from_rgb(236, 240, 238);
 const BARS: usize = 21;
 const SAMPLES_PER_PAGE: usize = 50;
+/// A microphone that is still silent after this long is probably muted.
+const MUTED: Duration = Duration::from_secs(4);
 /// Gap between the pill and the bottom of the screen.
 const BOTTOM: f32 = 96.0;
 
@@ -126,8 +128,9 @@ impl App {
         app
     }
 
-    /// Sizes and places the pill window. Idle means one transparent pixel:
-    /// showing a hidden window again would steal the keyboard focus.
+    /// Sizes the pill window and places it on the screen the user is typing on.
+    /// Idle means one transparent pixel: showing a hidden window again would
+    /// steal the keyboard focus.
     fn place_pill(&mut self, ctx: &egui::Context, phase: &Phase) {
         let size = match phase {
             Phase::Idle => vec2(1.0, 1.0),
@@ -137,10 +140,21 @@ impl App {
         if size == self.pill_size {
             return;
         }
-        let Some(monitor) = ctx.input(|i| i.viewport().monitor_size) else { return ctx.request_repaint() };
+        let corner = if let Some(screen) = platform::focused_screen() {
+            let corner = pill_corner(screen.area, size * screen.scale, BOTTOM * screen.scale);
+            // egui multiplies by the scale of the screen the pill is still on.
+            if cfg!(windows) {
+                corner / ctx.pixels_per_point()
+            } else {
+                corner
+            }
+        } else if let Some(size_of_monitor) = ctx.input(|i| i.viewport().monitor_size) {
+            pill_corner(Rect::from_min_size(Pos2::ZERO, size_of_monitor), size, BOTTOM)
+        } else {
+            return ctx.request_repaint();
+        };
         self.pill_size = size;
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-        let corner: Pos2 = pos2((monitor.x - size.x) / 2.0, monitor.y - size.y - BOTTOM);
         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(corner));
     }
 
@@ -156,16 +170,21 @@ impl App {
 
         match phase {
             Phase::Recording { mode, since } => {
-                if self.last_level.elapsed() > Duration::from_millis(45) {
-                    self.last_level = Instant::now();
-                    self.levels.rotate_left(1);
-                    self.levels[BARS - 1] = f32::from_bits(self.shared.level.load(Ordering::Relaxed));
-                }
                 let color = match mode {
                     Mode::Dictate => Color32::from_rgb(52, 211, 153),
                     Mode::Translate => Color32::from_rgb(96, 165, 250),
                     Mode::Ask => Color32::from_rgb(251, 191, 36),
                 };
+                if !self.shared.meter.hearing.load(Ordering::Relaxed) {
+                    let muted = since.elapsed() > MUTED;
+                    let text = if muted { "No sound. Is it muted?" } else { "Starting microphone…" };
+                    return paint_waiting(ui, area, text, color);
+                }
+                if self.last_level.elapsed() > Duration::from_millis(45) {
+                    self.last_level = Instant::now();
+                    self.levels.rotate_left(1);
+                    self.levels[BARS - 1] = f32::from_bits(self.shared.meter.level.load(Ordering::Relaxed));
+                }
                 for (i, level) in self.levels.iter().enumerate() {
                     let height = 3.0 + level * 25.0;
                     let center = pos2(area.left() + 20.0 + i as f32 * 5.0, area.center().y);
@@ -192,22 +211,7 @@ impl App {
                 painter.text(pos2(area.right() - 16.0, area.center().y), Align2::RIGHT_CENTER, clock, font, dim);
                 ui.ctx().request_repaint_after(Duration::from_millis(45));
             }
-            Phase::Working => {
-                let time = ui.input(|i| i.time) as f32;
-                for i in 0..3 {
-                    let pulse = 0.35 + 0.65 * (time * 5.0 - i as f32 * 0.8).sin().max(0.0);
-                    let center = pos2(area.left() + 26.0 + i as f32 * 14.0, area.center().y);
-                    painter.circle_filled(center, 4.0, PILL_TEXT.gamma_multiply(pulse));
-                }
-                painter.text(
-                    pos2(area.left() + 76.0, area.center().y),
-                    Align2::LEFT_CENTER,
-                    "Writing",
-                    font,
-                    PILL_TEXT,
-                );
-                ui.ctx().request_repaint_after(Duration::from_millis(33));
-            }
+            Phase::Working => paint_waiting(ui, area, "Writing", PILL_TEXT),
             Phase::Notice { text, until } => {
                 let mut job = egui::text::LayoutJob::simple(text.clone(), font, PILL_TEXT, area.width() - 40.0);
                 job.wrap.max_rows = 3;
@@ -790,6 +794,25 @@ impl eframe::App for App {
     }
 }
 
+/// Bottom center of a screen, whose top left corner is not always at zero.
+fn pill_corner(screen: Rect, pill: Vec2, gap: f32) -> Pos2 {
+    pos2(screen.center().x - pill.x / 2.0, screen.bottom() - pill.y - gap)
+}
+
+/// Three pulsing dots and a text.
+fn paint_waiting(ui: &Ui, area: Rect, text: &str, dots: Color32) {
+    let painter = ui.painter();
+    let time = ui.input(|i| i.time) as f32;
+    for i in 0..3 {
+        let pulse = 0.35 + 0.65 * (time * 5.0 - i as f32 * 0.8).sin().max(0.0);
+        let center = pos2(area.left() + 26.0 + i as f32 * 14.0, area.center().y);
+        painter.circle_filled(center, 4.0, dots.gamma_multiply(pulse));
+    }
+    let start = pos2(area.left() + 76.0, area.center().y);
+    painter.text(start, Align2::LEFT_CENTER, text, FontId::proportional(14.0), PILL_TEXT);
+    ui.ctx().request_repaint_after(Duration::from_millis(33));
+}
+
 fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(14.0);
     ui.label(RichText::new(text).strong().size(16.0));
@@ -860,4 +883,19 @@ fn tray(shared: &Arc<Shared>) -> Option<tray_icon::TrayIcon> {
         .build()
         .inspect_err(|e| eprintln!("no tray icon: {e}"))
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pill_lands_on_the_right_screen() {
+        // An ultrawide left of a laptop and a little higher.
+        let screen = Rect::from_min_size(pos2(-3440.0, -135.0), vec2(3440.0, 1440.0));
+        let pill = vec2(280.0, 52.0);
+        let corner = pill_corner(screen, pill, BOTTOM);
+        assert_eq!(corner, pos2(-1860.0, 1157.0));
+        assert!(screen.contains_rect(Rect::from_min_size(corner, pill)));
+    }
 }

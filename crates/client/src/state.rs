@@ -1,5 +1,6 @@
 //! State shared between the hotkey thread, the controller and the UI.
 
+use crate::audio::Meter;
 use crate::claude::Claude;
 use crate::history::History;
 use crate::local::Local;
@@ -7,7 +8,7 @@ use crate::settings::Settings;
 use crate::training::Training;
 use common::Mode;
 use eframe::egui;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
@@ -32,8 +33,7 @@ pub struct Shared {
     phase: Mutex<Phase>,
     context: OnceLock<egui::Context>,
     hotkey_error: Mutex<Option<String>>,
-    /// Loudness of the running recording, as f32 bits.
-    pub level: Arc<AtomicU32>,
+    pub meter: Arc<Meter>,
     /// True while any modifier key is physically down.
     pub keys_held: AtomicBool,
     pub open_settings: AtomicBool,

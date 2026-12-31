@@ -4,13 +4,25 @@ use anyhow::{anyhow, bail, Context, Result};
 use common::SAMPLE_RATE;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Peaks below this are a muted or blocked microphone, not speech.
 const SILENCE: f32 = 0.002;
 
+/// What the overlay shows about the running recording.
+#[derive(Default)]
+pub struct Meter {
+    /// Current loudness, 0 to 1, as f32 bits.
+    pub level: AtomicU32,
+    /// False until there is any sound at all. A Bluetooth microphone sends
+    /// nothing or zeros while it connects, and a muted one sends zeros forever.
+    pub hearing: AtomicBool,
+}
+
 pub struct Recording {
+    /// Name of the microphone.
+    pub microphone: String,
     stream: cpal::Stream,
     samples: Arc<Mutex<Vec<f32>>>,
     rate: u32,
@@ -22,8 +34,9 @@ pub fn microphones() -> Vec<String> {
 }
 
 impl Recording {
-    /// `level` receives the current loudness (0 to 1, as f32 bits) for the meter.
-    pub fn start(microphone: &str, level: Arc<AtomicU32>) -> Result<Self> {
+    pub fn start(microphone: &str, meter: Arc<Meter>) -> Result<Self> {
+        meter.level.store(0, Ordering::Relaxed);
+        meter.hearing.store(false, Ordering::Relaxed);
         let host = cpal::default_host();
         let chosen = (!microphone.is_empty())
             .then(|| host.input_devices().ok()?.find(|d| d.description().is_ok_and(|n| n.name() == microphone)))
@@ -32,7 +45,7 @@ impl Recording {
         let config = device.default_input_config().map_err(|e| anyhow!("cannot open the microphone: {e}"))?;
 
         let samples = Arc::new(Mutex::new(Vec::new()));
-        let sink = Sink { samples: samples.clone(), channels: config.channels() as usize, level };
+        let sink = Sink { samples: samples.clone(), channels: config.channels() as usize, meter };
         let rate = config.sample_rate();
         let format = config.sample_format();
         let config: StreamConfig = config.into();
@@ -44,7 +57,8 @@ impl Recording {
             other => bail!("unsupported microphone format {other}"),
         }?;
         stream.play().map_err(|e| anyhow!("cannot start the microphone: {e}"))?;
-        Ok(Self { stream, samples, rate })
+        let microphone = device.description().map_or_else(|_| "the microphone".into(), |d| d.name().to_owned());
+        Ok(Self { microphone, stream, samples, rate })
     }
 
     /// `None` if nothing but silence was recorded.
@@ -63,7 +77,7 @@ impl Recording {
 struct Sink {
     samples: Arc<Mutex<Vec<f32>>>,
     channels: usize,
-    level: Arc<AtomicU32>,
+    meter: Arc<Meter>,
 }
 
 impl Sink {
@@ -72,22 +86,31 @@ impl Sink {
         T: SizedSample + Send + 'static,
         f32: FromSample<T>,
     {
-        let on_data = move |data: &[T], _: &_| {
-            let mut samples = self.samples.lock().unwrap();
-            let start = samples.len();
-            samples.extend(
-                data.chunks_exact(self.channels)
-                    .map(|frame| frame.iter().map(|s| f32::from_sample(*s)).sum::<f32>() / self.channels as f32),
-            );
-            let new = &samples[start..];
-            let rms = (new.iter().map(|s| s * s).sum::<f32>() / new.len().max(1) as f32).sqrt();
-            // Speech sits around -40 to -12 dB. Spread that over the meter.
-            let level = ((20.0 * rms.max(1e-6).log10() + 50.0) / 38.0).clamp(0.0, 1.0);
-            self.level.store(level.to_bits(), Ordering::Relaxed);
-        };
+        let on_data = move |data: &[T], _: &_| self.receive(data);
         device
             .build_input_stream(config, on_data, |e| eprintln!("microphone: {e}"), None)
             .map_err(|e| anyhow!("cannot open the microphone: {e}"))
+    }
+
+    fn receive<T: Sample>(&self, data: &[T])
+    where
+        f32: FromSample<T>,
+    {
+        let mut samples = self.samples.lock().unwrap();
+        let start = samples.len();
+        samples.extend(
+            data.chunks_exact(self.channels)
+                .map(|frame| frame.iter().map(|s| f32::from_sample(*s)).sum::<f32>() / self.channels as f32),
+        );
+        let new = &samples[start..];
+        let rms = (new.iter().map(|s| s * s).sum::<f32>() / new.len().max(1) as f32).sqrt();
+        // Speech sits around -40 to -12 dB. Spread that over the meter.
+        let level = ((20.0 * rms.max(1e-6).log10() + 50.0) / 38.0).clamp(0.0, 1.0);
+        self.meter.level.store(level.to_bits(), Ordering::Relaxed);
+        // Even a quiet room is not exactly zero.
+        if rms > 0.0 {
+            self.meter.hearing.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -135,6 +158,20 @@ mod tests {
     fn rms(s: &[f32]) -> f32 {
         let s = &s[s.len() / 4..s.len() * 3 / 4];
         (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn hears_only_once_there_is_sound() {
+        let meter = Arc::new(Meter::default());
+        let sink = Sink { samples: Default::default(), channels: 1, meter: meter.clone() };
+        sink.receive(&[0i16; 480]);
+        assert!(!meter.hearing.load(Ordering::Relaxed));
+        // The faintest noise a 16-bit microphone can report.
+        sink.receive(&[0i16, 1, 0, -1]);
+        assert!(meter.hearing.load(Ordering::Relaxed));
+        sink.receive(&[0i16; 480]);
+        assert!(meter.hearing.load(Ordering::Relaxed));
+        assert_eq!(sink.samples.lock().unwrap().len(), 964);
     }
 
     #[test]

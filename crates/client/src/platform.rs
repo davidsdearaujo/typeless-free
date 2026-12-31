@@ -2,13 +2,27 @@
 
 pub use imp::*;
 
+/// Where to show the overlay. In points on macOS and pixels on Windows, with
+/// the top left corner of the main screen at zero.
+pub struct Screen {
+    pub area: eframe::egui::Rect,
+    /// Units of `area` per point.
+    pub scale: f32,
+}
+
 #[cfg(windows)]
 mod imp {
+    use super::Screen;
+    use eframe::egui::{pos2, Rect};
     use std::mem::size_of;
     use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VK_CONTROL,
         VK_INSERT, VK_V,
@@ -83,6 +97,24 @@ mod imp {
         }
     }
 
+    /// The screen with the window that has the keyboard focus.
+    pub fn focused_screen() -> Option<Screen> {
+        unsafe {
+            let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = size_of::<MONITORINFO>() as u32;
+            let (mut dpi, mut dpi_y) = (0, 0);
+            if GetMonitorInfoW(monitor, &mut info) == 0
+                || GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) != 0
+            {
+                return None;
+            }
+            let r = info.rcMonitor;
+            let area = Rect::from_min_max(pos2(r.left as f32, r.top as f32), pos2(r.right as f32, r.bottom as f32));
+            Some(Screen { area, scale: dpi as f32 / 96.0 })
+        }
+    }
+
     pub fn accessibility_granted() -> bool {
         true
     }
@@ -91,7 +123,9 @@ mod imp {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use objc2_app_kit::NSWorkspace;
+    use super::Screen;
+    use eframe::egui::{pos2, vec2, Rect};
+    use objc2_app_kit::{NSScreen, NSWorkspace};
     use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation};
 
     const KEY_C: u16 = 8;
@@ -121,6 +155,17 @@ mod imp {
         app.and_then(|a| a.localizedName()).map(|n| n.to_string()).unwrap_or_default()
     }
 
+    /// The screen with the window that has the keyboard focus.
+    pub fn focused_screen() -> Option<Screen> {
+        let main_thread = objc2_foundation::MainThreadMarker::new()?;
+        let frame = NSScreen::mainScreen(main_thread)?.frame();
+        // macOS measures up from the bottom of the first screen.
+        let first = NSScreen::screens(main_thread).firstObject()?.frame();
+        let top = first.size.height - (frame.origin.y + frame.size.height);
+        let size = vec2(frame.size.width as f32, frame.size.height as f32);
+        Some(Screen { area: Rect::from_min_size(pos2(frame.origin.x as f32, top as f32), size), scale: 1.0 })
+    }
+
     pub fn accessibility_granted() -> bool {
         handy_keys::check_accessibility()
     }
@@ -131,6 +176,7 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
+    use super::Screen;
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 
     pub fn mask_menu_key() {}
@@ -150,6 +196,9 @@ mod imp {
     }
     pub fn foreground_app() -> String {
         String::new()
+    }
+    pub fn focused_screen() -> Option<Screen> {
+        None
     }
     pub fn accessibility_granted() -> bool {
         true
