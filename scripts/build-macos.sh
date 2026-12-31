@@ -4,6 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=12.0
+# ggml's Metal code checks the macOS version at run time. The function for that
+# is in clang's runtime library, which rustc does not link.
+export RUSTFLAGS="-C link-arg=$(xcrun clang --print-runtime-dir)/libclang_rt.osx.a"
 
 cargo build --release -p engine-stt -p engine-llm --features engine-llm/metal
 ENGINE_DIR=$PWD/target/release cargo build --release -p server -p client
