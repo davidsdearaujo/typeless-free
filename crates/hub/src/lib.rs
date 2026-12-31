@@ -26,6 +26,8 @@ pub fn fetch(dir: &Path, repo: &str, file: &str, progress: &mut dyn FnMut(u64, u
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
+        // Notices a connection that died in the middle of a file.
+        .timeout_per_read(Some(Duration::from_secs(30)))
         .build()
         .into();
     let (size, sha256) = metadata(&agent, repo, file)?;
@@ -55,6 +57,18 @@ impl std::fmt::Display for Cancelled {
     }
 }
 impl std::error::Error for Cancelled {}
+
+/// True if the network failed, rather than Hugging Face refusing or this disk
+/// being full. Trying again later is then likely to work.
+pub fn is_offline(error: &anyhow::Error) -> bool {
+    use ureq::Error::{ConnectionFailed, HostNotFound, Io, Timeout};
+    error.chain().any(|cause| match cause.downcast_ref() {
+        // A rejected certificate, which waiting does not fix.
+        Some(Io(e)) => e.kind() != std::io::ErrorKind::InvalidData,
+        Some(Timeout(_) | HostNotFound | ConnectionFailed) => true,
+        _ => false,
+    })
+}
 
 fn metadata(agent: &ureq::Agent, repo: &str, file: &str) -> Result<(u64, String)> {
     let url = format!("{HUB}/api/models/{repo}?blobs=true");
@@ -102,7 +116,8 @@ fn transfer(
     let mut body = response.into_body().into_reader();
     let mut buffer = vec![0; 1 << 20];
     loop {
-        let n = body.read(&mut buffer)?;
+        // As a ureq error, `is_offline` can tell it from a failed write.
+        let n = body.read(&mut buffer).map_err(ureq::Error::from)?;
         if n == 0 {
             break;
         }
@@ -120,4 +135,33 @@ fn hash(path: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
     std::io::copy(&mut File::open(path)?, &mut hasher)?;
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn get(url: &str) -> anyhow::Error {
+        ureq::get(url).call().context("cannot reach Hugging Face").unwrap_err()
+    }
+
+    #[test]
+    fn only_network_failures_count_as_offline() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let refusal = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").unwrap();
+        });
+        assert!(!is_offline(&get(&url)));
+        refusal.join().unwrap();
+        // The server is gone now, so nobody is listening.
+        assert!(is_offline(&get(&url)));
+
+        let disk_full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        assert!(!is_offline(&disk_full.into()));
+        assert!(!is_offline(&Cancelled.into()));
+    }
 }

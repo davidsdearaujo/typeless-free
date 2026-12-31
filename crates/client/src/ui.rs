@@ -337,6 +337,12 @@ impl App {
             Status::Downloading(percent) => {
                 ui.weak(format!("Downloading TinyASR to this computer ({percent}%)"));
             }
+            Status::Offline => {
+                ui.weak(local::OFFLINE);
+                if ui.button("Try now").clicked() {
+                    local::prepare(&self.shared);
+                }
+            }
             Status::Ready => {
                 ui.weak("TinyASR is ready on this computer.");
             }

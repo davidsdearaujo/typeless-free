@@ -6,7 +6,8 @@ use anyhow::{bail, Result};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 use tiny::{Detector, Tiny, DETECTOR_FILE, REPO, VAD_FILE};
 
 /// Model files and the languages each one knows. Together they cover every
@@ -14,12 +15,18 @@ use tiny::{Detector, Tiny, DETECTOR_FILE, REPO, VAD_FILE};
 const PACKS: [(&str, &[&str]); 2] =
     [("models/en-es-it-pt.tzf.gz", &["en", "es", "it", "pt"]), ("models/fr-de.tzf.gz", &["fr", "de"])];
 
+/// How long to wait for the network before trying to download again.
+const RETRY: Duration = Duration::from_secs(15);
+pub const OFFLINE: &str = "No connection to Hugging Face. TinyASR will download when you are back online.";
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Status {
     #[default]
     Off,
     /// Percent.
     Downloading(u64),
+    /// No network. Tries again by itself.
+    Offline,
     Ready,
     Failed(String),
 }
@@ -28,6 +35,8 @@ pub enum Status {
 pub struct Local {
     status: Mutex<Status>,
     downloading: AtomicBool,
+    /// Cuts the wait for the network short. Goes with `status`.
+    retry: Condvar,
     /// Loaded on first use, which takes a fraction of a second.
     engine: Mutex<Engine>,
 }
@@ -68,7 +77,8 @@ fn missing(settings: &Settings) -> Vec<&'static str> {
     files(settings).into_iter().filter(|f| !std::path::Path::new(&path(f)).exists()).collect()
 }
 
-/// Downloads what the settings ask for, in the background. Cheap to call again.
+/// Downloads what the settings ask for, in the background. Cheap to call again,
+/// which also retries right away if the network was down.
 pub fn prepare(shared: &Arc<Shared>) {
     let local = &shared.local;
     let settings = shared.settings();
@@ -87,9 +97,17 @@ pub fn prepare(shared: &Arc<Shared>) {
         return set(Status::Ready);
     }
     if local.downloading.swap(true, Ordering::SeqCst) {
+        let mut status = local.status.lock().unwrap();
+        if *status == Status::Offline {
+            *status = Status::Downloading(0);
+            local.retry.notify_all();
+        }
         return;
     }
-    set(Status::Downloading(0));
+    // Retries nobody asked for stay quiet until they get somewhere.
+    if local.status() != Status::Offline {
+        set(Status::Downloading(0));
+    }
     let shared = shared.clone();
     std::thread::spawn(move || {
         let result = missing(&settings).into_iter().try_for_each(|file| {
@@ -100,10 +118,18 @@ pub fn prepare(shared: &Arc<Shared>) {
             };
             hub::fetch(&models(), REPO, file, &mut progress).map(|_| ())
         });
-        shared.local.downloading.store(false, Ordering::SeqCst);
+        let local = &shared.local;
+        let offline = result.as_ref().is_err_and(hub::is_offline);
+        if offline && shared.settings().speech != Speech::Server {
+            let mut status = local.status.lock().unwrap();
+            *status = Status::Offline;
+            shared.repaint();
+            drop(local.retry.wait_timeout(status, RETRY));
+        }
+        local.downloading.store(false, Ordering::SeqCst);
         match result {
-            Err(e) if !e.is::<hub::Cancelled>() => {
-                *shared.local.status.lock().unwrap() = Status::Failed(format!("{e:#}"));
+            Err(e) if !offline && !e.is::<hub::Cancelled>() => {
+                *local.status.lock().unwrap() = Status::Failed(format!("{e:#}"));
                 shared.repaint();
             }
             // The settings may have changed meanwhile, so look again.
@@ -123,6 +149,7 @@ pub fn transcribe(shared: &Arc<Shared>, settings: &Settings, pcm: &[i16], vocabu
         prepare(shared);
         match before {
             Status::Failed(e) => bail!("TinyASR could not be downloaded ({e}), trying again"),
+            Status::Offline => bail!(OFFLINE),
             Status::Downloading(percent) => bail!("TinyASR is still downloading ({percent}%)"),
             _ => bail!("TinyASR is still downloading"),
         }
