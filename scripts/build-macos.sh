@@ -38,7 +38,7 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Your voice is recorded while you dictate and sent to your own AI server.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Your voice is recorded while you dictate. It stays on this computer unless you choose to use your own AI server.</string>
   <key>NSLocalNetworkUsageDescription</key><string>Connects to the AI server on your network.</string>
 </dict></plist>
 EOF

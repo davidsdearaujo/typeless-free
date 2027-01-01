@@ -51,9 +51,9 @@ impl Trigger {
 #[serde(rename_all = "snake_case")]
 pub enum Speech {
     /// The server, or this computer if the server cannot do it.
-    #[default]
     Automatic,
     Server,
+    #[default]
     Local,
 }
 
@@ -72,8 +72,8 @@ pub struct Settings {
     /// Name of the input device. Empty follows the system default.
     pub microphone: String,
     pub keep_history: bool,
-    /// Until the user decides, follows `keep_history`: whoever turned that off
-    /// does not want this either.
+    /// Empty in files of older versions whose user never decided. It follows
+    /// `keep_history` then, as it did in those versions.
     pub save_training: Option<bool>,
     /// Claude model that reviews the training data.
     pub review_model: String,
@@ -92,8 +92,8 @@ impl Default for Settings {
             dictionary: Vec::new(),
             style: String::new(),
             microphone: String::new(),
-            keep_history: true,
-            save_training: None,
+            keep_history: false,
+            save_training: Some(false),
             review_model: "opus".into(),
         }
     }
@@ -108,15 +108,24 @@ pub fn data_dir() -> PathBuf {
     dirs::data_local_dir().unwrap_or_default().join("typeless-free-client")
 }
 
+fn file() -> PathBuf {
+    dir().join("settings.json")
+}
+
 impl Settings {
+    /// False the first time the app runs.
+    pub fn exist() -> bool {
+        file().exists()
+    }
+
     pub fn load() -> Self {
-        let text = std::fs::read_to_string(dir().join("settings.json")).unwrap_or_default();
+        let text = std::fs::read_to_string(file()).unwrap_or_default();
         serde_json::from_str(&text).unwrap_or_default()
     }
 
     pub fn save(&self) -> Result<()> {
         std::fs::create_dir_all(dir())?;
-        std::fs::write(dir().join("settings.json"), serde_json::to_string_pretty(self)?)?;
+        std::fs::write(file(), serde_json::to_string_pretty(self)?)?;
         Ok(())
     }
 
@@ -140,6 +149,23 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_nothing_unless_asked() {
+        let new = Settings::default();
+        assert_eq!(new.speech, Speech::Local);
+        assert!(!new.keep_history && !new.saves_training());
+        // Keeping the history does not turn on the training data.
+        assert!(!Settings { keep_history: true, ..new }.saves_training());
+    }
+
+    #[test]
+    fn older_choices_survive() {
+        let old = r#"{"speech": "automatic", "keep_history": true, "save_training": null}"#;
+        let old: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(old.speech, Speech::Automatic);
+        assert!(old.keep_history && old.saves_training());
+    }
 
     #[test]
     fn server_link_is_forgiving() {

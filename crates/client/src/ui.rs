@@ -100,7 +100,11 @@ impl App {
             }
         });
         let draft = shared.settings();
-        let first_run = draft.server.is_empty() && draft.speech != Speech::Local;
+        let first_run = !Settings::exist();
+        if first_run {
+            shared.update_settings(draft.clone());
+        }
+        let needs_server = draft.server.is_empty() && draft.speech != Speech::Local;
         let app = Self {
             #[cfg(not(target_os = "linux"))]
             _tray: tray(&shared),
@@ -122,7 +126,7 @@ impl App {
             autostart: false,
             connection: Default::default(),
         };
-        if first_run || !platform::accessibility_granted() || cfg!(target_os = "linux") {
+        if first_run || needs_server || !platform::accessibility_granted() || cfg!(target_os = "linux") {
             app.shared.open_settings.store(true, Ordering::Relaxed);
         }
         app
@@ -279,52 +283,6 @@ impl App {
             callout(ui, &format!("The shortcut key is unavailable: {error}"), |_| {});
         }
 
-        heading(ui, "AI server");
-        let edited = ui
-            .add(
-                TextEdit::singleline(&mut self.draft.server)
-                    .hint_text("http://192.168.1.10:4890")
-                    .desired_width(f32::INFINITY),
-            )
-            .on_hover_text("The link shown by typeless-server")
-            .changed();
-        if edited {
-            *self.connection.lock().unwrap() = None;
-        }
-        ui.horizontal(|ui| {
-            let busy = matches!(&*self.connection.lock().unwrap(), Some(Connection::Busy(_)));
-            if ui.add_enabled(!busy, Button::new("Find server")).clicked() {
-                self.connect("Searching the network…", |_| match api::discover() {
-                    Ok(url) => Connection::Found(url),
-                    Err(e) => Connection::Failed(format!("{e:#}")),
-                });
-            }
-            if ui.add_enabled(!busy && !self.draft.server.is_empty(), Button::new("Test connection")).clicked() {
-                self.test_connection();
-            }
-        });
-        let connection = self.connection.lock().unwrap().clone();
-        match connection {
-            Some(Connection::Busy(text)) => {
-                ui.weak(text);
-            }
-            Some(Connection::Ok(text)) => {
-                ui.colored_label(ACCENT, text);
-            }
-            Some(Connection::Failed(text)) => {
-                ui.colored_label(ui.visuals().error_fg_color, text);
-            }
-            Some(Connection::Found(url)) => {
-                self.draft.server = url;
-                self.test_connection();
-            }
-            None => {}
-        }
-        ui.collapsing("Access token", |ui| {
-            ui.weak("Only needed if the server was started with --token.");
-            ui.add(TextEdit::singleline(&mut self.draft.token).password(true).desired_width(f32::INFINITY));
-        });
-
         heading(ui, "Speech recognition");
         for (value, name, detail) in [
             (Speech::Automatic, "Automatic", "The server, or this computer when that fails"),
@@ -357,8 +315,16 @@ impl App {
                 }
             }
         }
-        if self.draft.speech == Speech::Local {
-            ui.weak("Smart clean-up, translation and questions send the text to the server, never the audio.");
+        if self.draft.speech != Speech::Local {
+            self.server(ui);
+        } else if self.draft.server.trim().is_empty() {
+            ui.weak("Smart clean-up, translation and questions need a server. Pick Automatic to set one.");
+        } else {
+            let server = self.draft.server_url();
+            ui.weak(format!(
+                "Smart clean-up, translation and questions send the text, never the audio, to {server}. \
+                 Pick Automatic to change it."
+            ));
         }
 
         heading(ui, "Shortcut");
@@ -452,6 +418,54 @@ impl App {
         }
     }
 
+    fn server(&mut self, ui: &mut Ui) {
+        heading(ui, "AI server");
+        let edited = ui
+            .add(
+                TextEdit::singleline(&mut self.draft.server)
+                    .hint_text("http://192.168.1.10:4890")
+                    .desired_width(f32::INFINITY),
+            )
+            .on_hover_text("The link shown by typeless-server")
+            .changed();
+        if edited {
+            *self.connection.lock().unwrap() = None;
+        }
+        ui.horizontal(|ui| {
+            let busy = matches!(&*self.connection.lock().unwrap(), Some(Connection::Busy(_)));
+            if ui.add_enabled(!busy, Button::new("Find server")).clicked() {
+                self.connect("Searching the network…", |_| match api::discover() {
+                    Ok(url) => Connection::Found(url),
+                    Err(e) => Connection::Failed(format!("{e:#}")),
+                });
+            }
+            if ui.add_enabled(!busy && !self.draft.server.is_empty(), Button::new("Test connection")).clicked() {
+                self.test_connection();
+            }
+        });
+        let connection = self.connection.lock().unwrap().clone();
+        match connection {
+            Some(Connection::Busy(text)) => {
+                ui.weak(text);
+            }
+            Some(Connection::Ok(text)) => {
+                ui.colored_label(ACCENT, text);
+            }
+            Some(Connection::Failed(text)) => {
+                ui.colored_label(ui.visuals().error_fg_color, text);
+            }
+            Some(Connection::Found(url)) => {
+                self.draft.server = url;
+                self.test_connection();
+            }
+            None => {}
+        }
+        ui.collapsing("Access token", |ui| {
+            ui.weak("Only needed if the server was started with --token.");
+            ui.add(TextEdit::singleline(&mut self.draft.token).password(true).desired_width(f32::INFINITY));
+        });
+    }
+
     fn test_connection(&self) {
         self.connect("Connecting…", |settings| match api::check(settings) {
             Ok(text) => Connection::Ok(text),
@@ -526,7 +540,7 @@ impl App {
             ui.weak("Deleting one entry also removes it from Training. “Delete all” does not.");
         }
         ui.add_space(8.0);
-        if history.entries.is_empty() {
+        if history.entries.is_empty() && self.draft.keep_history {
             ui.weak("Your dictations will show up here.");
         }
         let mut removed = None;

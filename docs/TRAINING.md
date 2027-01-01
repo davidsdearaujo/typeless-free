@@ -1,6 +1,6 @@
 # Training your own model
 
-Each client saves the text of its dictations in one file, `dictations.jsonl`, with one JSON line per dictation. Open it from the client's settings: **Training → Open folder**. Your voice is never saved.
+Once you turn on **Save my text to train a custom model** in the client's Training tab, it saves the text of your dictations in one file, `dictations.jsonl`, with one JSON line per dictation. Open it from the client's settings: **Training → Open folder**. Your voice is never saved.
 
 Every line pairs what you said with what should have been written. That is what a **language model** needs to learn your clean-up style, vocabulary and translations. A speech model needs audio, so it cannot be trained from this file.
 

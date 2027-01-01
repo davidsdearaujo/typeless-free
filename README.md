@@ -24,7 +24,7 @@ To start it with Windows, run `typeless-server.exe --autostart on` once.
 **On every computer you dictate from (client)**
 
 1. Run `typeless-free.exe`, or `typeless-free.app` on a Mac. The Windows PC can be a client too.
-2. Click **Find server**, or paste the server link. You can change it at any time from the tray icon.
+2. Speech is recognized on this computer at first. To use the server, pick **Automatic** in the settings, then click **Find server** or paste the server link. The tray icon opens the settings at any time.
 3. On a Mac, allow Accessibility and Microphone when asked.
 
 The programs are not code-signed. Windows SmartScreen shows a warning on first run (More info → Run anyway). On a Mac, right-click the app and choose Open.
@@ -43,7 +43,7 @@ The shortcut key is Right Alt (Right Option on a Mac). You can change it in the 
 
 AltGr characters keep working: pressing any other key with Right Alt cancels the dictation.
 
-The settings also hold the languages you speak, a dictionary for names and jargon, the clean-up level, a personal style and your history. If the server cannot be reached, the recording is kept and you can retry it from History.
+The settings also hold the languages you speak, a dictionary for names and jargon, the clean-up level, a personal style and, if you turn it on, your history. If the server cannot be reached, the recording is kept and you can retry it from History.
 
 ## Where speech is recognized
 
@@ -51,9 +51,9 @@ Each client chooses this in its settings:
 
 | Setting | What happens |
 | --- | --- |
-| **Automatic** (default) | The server does the work. If it cannot be reached or fails, dictation continues on this computer and a notice tells you |
+| **Automatic** | The server does the work. If it cannot be reached or fails, dictation continues on this computer and a notice tells you |
 | **Server** | Always the server, which is the most accurate |
-| **This computer** | Works offline. Only text is sent to the server, for the Smart clean-up, translation and questions |
+| **This computer** (default) | Works offline. If you set a server link before picking this, only text is sent there, for the Smart clean-up, translation and questions |
 
 "This computer" uses [TinyASR](https://github.com/dkaraush/tinyasr) (Apache 2.0). It needs no GPU, but makes at least twice as many mistakes as the server's default model. The client downloads it once from Hugging Face, about 38 MB for English and Portuguese. Without the server there is no Smart clean-up, translation or "ask".
 
@@ -74,9 +74,9 @@ To use another model, set its id in `server.json` to `owner/repo/file.gguf`. It 
 
 ## Privacy
 
-Audio and text only travel between your computers, and the server stores neither. The internet is used once per model, to download it. History stays on the computer you dictated on.
+Audio and text only travel between your computers, and the server stores neither. The internet is used once per model, to download it. Your history is only kept if you turn it on, and stays on the computer you dictated on.
 
-Each client also keeps the text of its dictations, never the audio, so that you can train a custom model later. You can review, correct and delete them, or turn this off, in the Training tab of the settings. [docs/TRAINING.md](docs/TRAINING.md) explains the file.
+Each client can also keep the text of its dictations, never the audio, so that you can train a custom model later. This is off until you turn it on in the Training tab of the settings, where you can also review, correct and delete them. [docs/TRAINING.md](docs/TRAINING.md) explains the file.
 
 By default, anyone on your network can use the server, and traffic is plain HTTP. On a shared network, start it with `--token <secret>` and enter the same token in each client. Do not expose the port to the internet.
 

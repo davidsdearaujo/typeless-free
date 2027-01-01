@@ -1,6 +1,6 @@
 //! Talks to the server.
 
-use crate::settings::Settings;
+use crate::settings::{Settings, Speech};
 use anyhow::{anyhow, bail, Result};
 use common::{pcm_to_bytes, ApiError, DictateRequest, DictateResponse, DISCOVERY_PORT, DISCOVERY_PROBE};
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
@@ -34,7 +34,10 @@ fn read<T: serde::de::DeserializeOwned>(
 
 pub fn unreachable(settings: &Settings) -> anyhow::Error {
     if settings.server.trim().is_empty() {
-        return anyhow!("No server link is set");
+        // That choice hides the link.
+        let hidden = settings.speech == Speech::Local;
+        let hint = if hidden { ". Pick Automatic in the settings to set one" } else { "" };
+        return anyhow!("No server link is set{hint}");
     }
     anyhow!("Cannot reach the server at {}", settings.server_url())
 }
